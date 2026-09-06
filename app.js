@@ -1,6 +1,9 @@
 // State Management
 let allData = window.RAW_DATA || [];
-let warehouseChartInstance = null;
+let filterChartInstance = null;
+let chartPrimaryDim = 'thang'; // 'thang', 'kho', 'chi_tiet_hd'
+let chartSecondaryDim = 'none'; // 'none', 'kho', 'thang', 'chi_tiet_hd'
+let currentChartType = 'bar'; // 'bar', 'stacked_bar', 'line', 'doughnut'
 let filteredData = [...allData];
 
 let currentFilters = {
@@ -388,8 +391,10 @@ function initTheme() {
       applyTheme(newTheme);
       localStorage.setItem('theme', newTheme);
       // Re-render all charts with new theme colors
-      renderWarehouseChart();
       if (typeof renderCharts === 'function') renderCharts();
+      if (typeof renderFilterAnalyticsChart === 'function' && filterChartInstance) {
+        renderFilterAnalyticsChart();
+      }
     });
   }
 }
@@ -641,6 +646,68 @@ function setupEventListeners() {
   const btnExportExcelTable = document.getElementById('btn-export-excel-table');
   if (btnExportExcelTable) btnExportExcelTable.addEventListener('click', exportToExcel);
 
+  // Nút mở Modal Biểu Đồ Phân Tích Dữ Liệu Đang Lọc
+  const btnOpenFilterChart = document.getElementById('btn-open-filter-chart');
+  if (btnOpenFilterChart) {
+    btnOpenFilterChart.addEventListener('click', openFilterChartModal);
+  }
+
+  // Chuyển đổi Trục Chính (X) trong Modal
+  document.querySelectorAll('#chart-primary-tabs .chart-tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#chart-primary-tabs .chart-tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      chartPrimaryDim = btn.getAttribute('data-primary') || 'thang';
+
+      // Nếu tiêu chí phân nhóm trùng với trục chính -> tự động đưa về 'none'
+      if (chartSecondaryDim === chartPrimaryDim) {
+        chartSecondaryDim = 'none';
+        document.querySelectorAll('#chart-secondary-tabs .chart-tab-btn').forEach(b => {
+          if (b.getAttribute('data-secondary') === 'none') b.classList.add('active');
+          else b.classList.remove('active');
+        });
+      }
+      renderFilterAnalyticsChart();
+    });
+  });
+
+  // Chuyển đổi Phân Nhóm Màu trong Modal
+  document.querySelectorAll('#chart-secondary-tabs .chart-tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const targetSec = btn.getAttribute('data-secondary') || 'none';
+      if (targetSec !== 'none' && targetSec === chartPrimaryDim) {
+        // Trùng với trục chính -> tự động chuyển trục chính sang tiêu chí khác
+        chartPrimaryDim = chartPrimaryDim === 'thang' ? 'kho' : 'thang';
+        document.querySelectorAll('#chart-primary-tabs .chart-tab-btn').forEach(b => {
+          if (b.getAttribute('data-primary') === chartPrimaryDim) b.classList.add('active');
+          else b.classList.remove('active');
+        });
+      }
+
+      document.querySelectorAll('#chart-secondary-tabs .chart-tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      chartSecondaryDim = targetSec;
+      renderFilterAnalyticsChart();
+    });
+  });
+
+  // Chuyển đổi Dạng Biểu Đồ trong Modal
+  document.querySelectorAll('#chart-type-tabs .chart-tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#chart-type-tabs .chart-tab-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      currentChartType = btn.getAttribute('data-charttype') || 'bar';
+      renderFilterAnalyticsChart();
+    });
+  });
+
+  // Đóng Modal khi nhấn phím ESC
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' || e.key === 'Esc') {
+      closeFilterChartModal();
+    }
+  });
+
   // MultiSelect dropdown event listeners for ALL 6 dropdowns
   ['year', 'category', 'warehouse', 'thang', 'tieu_muc', 'chi_tiet_hd'].forEach(key => {
     const trigger = document.getElementById(`ms-trigger-${key}`);
@@ -736,8 +803,13 @@ function applyFilters() {
 
   updateKPIs();
   renderMatrixPivot();
-  renderWarehouseChart();
   renderDataTable();
+
+  // Tự động cập nhật biểu đồ modal nếu đang mở
+  const chartModal = document.getElementById('filter-chart-modal');
+  if (chartModal && chartModal.style.display !== 'none') {
+    openFilterChartModal();
+  }
 }
 
 // Update KPI Metric Cards
@@ -836,156 +908,509 @@ function renderMatrixPivot() {
   tbody.innerHTML = bodyHTML;
 }
 
-// Render Warehouse Comparison Bar Chart
-function renderWarehouseChart() {
-  const canvas = document.getElementById('chartWarehouseCompare');
-  if (!canvas) return;
 
-  // Destroy previous instance
-  if (warehouseChartInstance) {
-    warehouseChartInstance.destroy();
-    warehouseChartInstance = null;
+
+// ============================================================
+// FILTER ANALYTICS CHART MODAL FUNCTIONS
+// ============================================================
+function openFilterChartModal() {
+  const modal = document.getElementById('filter-chart-modal');
+  if (!modal) return;
+  modal.style.display = 'flex';
+  document.body.style.overflow = 'hidden';
+
+  // Update description with active filters
+  const descEl = document.getElementById('chart-modal-filter-desc');
+  if (descEl) {
+    const filterParts = [];
+    if (currentFilters.year.size > 0) filterParts.push(`Năm: ${Array.from(currentFilters.year).join(', ')}`);
+    if (currentFilters.category.size > 0) filterParts.push(`Loại CP: ${Array.from(currentFilters.category).join(', ')}`);
+    if (currentFilters.warehouse.size > 0) filterParts.push(`Kho: ${Array.from(currentFilters.warehouse).join(', ')}`);
+    if (currentFilters.thang.size > 0) filterParts.push(`Tháng: ${Array.from(currentFilters.thang).join(', ')}`);
+    if (currentFilters.tieu_muc.size > 0) filterParts.push(`Tiểu mục: ${Array.from(currentFilters.tieu_muc).join(', ')}`);
+    if (currentFilters.chi_tiet_hd.size > 0) filterParts.push(`Chi tiết: ${Array.from(currentFilters.chi_tiet_hd).join(', ')}`);
+    if (currentFilters.search) filterParts.push(`Từ khóa: "${currentFilters.search}"`);
+
+    descEl.textContent = filterParts.length > 0 
+      ? `Đang phân tích theo bộ lọc: ${filterParts.join(' • ')}` 
+      : 'Tổng hợp từ toàn bộ dữ liệu (Chưa áp dụng bộ lọc)';
   }
 
-  // Aggregate by warehouse
-  const whMap = {};
-  filteredData.forEach(item => {
-    const k = item.kho || 'Khác';
-    whMap[k] = (whMap[k] || 0) + (item.st_vat || 0);
-  });
+  // Update quick stats chips
+  const totalStNoVat = filteredData.reduce((sum, item) => sum + (item.st_no_vat || 0), 0);
+  const totalStVat = filteredData.reduce((sum, item) => sum + (item.st_vat || 0), 0);
 
-  // Sort descending
-  const sorted = Object.entries(whMap).sort((a, b) => b[1] - a[1]);
+  const statVat = document.getElementById('modal-stat-total-vat');
+  const statNoVat = document.getElementById('modal-stat-total-novat');
+  const statRows = document.getElementById('modal-stat-total-rows');
 
-  if (sorted.length === 0) {
-    const ctx = canvas.getContext('2d');
+  if (statVat) statVat.textContent = formatVND(totalStVat);
+  if (statNoVat) statNoVat.textContent = formatVND(totalStNoVat);
+  if (statRows) statRows.textContent = `${filteredData.length.toLocaleString('vi-VN')} mục chi`;
+
+  renderFilterAnalyticsChart();
+}
+
+function closeFilterChartModal() {
+  const modal = document.getElementById('filter-chart-modal');
+  if (!modal) return;
+  modal.style.display = 'none';
+  document.body.style.overflow = '';
+}
+
+function renderFilterAnalyticsChart() {
+  const canvas = document.getElementById('chartFilterAnalytics');
+  if (!canvas) return;
+
+  if (filterChartInstance) {
+    filterChartInstance.destroy();
+    filterChartInstance = null;
+  }
+
+  const ctx = canvas.getContext('2d');
+  const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+  const textColor = isDark ? '#94a3b8' : '#475569';
+  const gridColor = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)';
+
+  if (!filteredData || filteredData.length === 0) {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.font = '600 14px "Plus Jakarta Sans"';
+    ctx.fillStyle = isDark ? '#64748b' : '#94a3b8';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('Không có dữ liệu phù hợp với bộ lọc hiện tại', canvas.width / 2, canvas.height / 2);
     return;
   }
 
-  const labels = sorted.map(x => x[0]);
-  const values = sorted.map(x => +(x[1] / 1e6).toFixed(2)); // Triệu VNĐ
-  const maxVal = Math.max(...values);
+  // Dimension key helper
+  const getKey = (item, dim) => {
+    if (dim === 'kho') return item.kho || 'Khác';
+    if (dim === 'chi_tiet_hd') return item.chi_tiet_hd || item.chi_tiet || 'Chưa ghi chi tiết';
+    return item.thang || 'Chưa rõ tháng';
+  };
 
-  // Create gradient color per bar
-  const ctx = canvas.getContext('2d');
-  const barColors = sorted.map((_, idx) => {
-    const hue = 190 + (idx * 25) % 160; // cycle through cyan → blue → purple → emerald
-    return `hsla(${hue}, 75%, 55%, 0.85)`;
-  });
-  const borderColors = sorted.map((_, idx) => {
-    const hue = 190 + (idx * 25) % 160;
-    return `hsla(${hue}, 85%, 65%, 1)`;
-  });
+  const getDimName = (dim) => {
+    if (dim === 'kho') return 'Kho / Địa Điểm';
+    if (dim === 'chi_tiet_hd') return 'Chi Tiết HĐ';
+    return 'Tháng Chi Trả';
+  };
 
-  const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-  const textColor = isDark ? '#94a3b8' : '#475569';
-  const gridColor = isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.06)';
+  const primaryName = getDimName(chartPrimaryDim);
 
-  warehouseChartInstance = new Chart(ctx, {
-    type: 'bar',
-    data: {
-      labels: labels,
-      datasets: [{
-        label: 'Tổng Chi Phí (Triệu VNĐ)',
-        data: values,
-        backgroundColor: barColors,
-        borderColor: borderColors,
-        borderWidth: 1.5,
-        borderRadius: 8,
-        borderSkipped: false,
-        barPercentage: 0.7,
-        categoryPercentage: 0.8
+  // Disable / Enable Donut button based on single vs multi-criteria
+  const donutTabBtn = document.getElementById('tab-chart-doughnut');
+  if (donutTabBtn) {
+    if (chartSecondaryDim !== 'none') {
+      donutTabBtn.style.display = 'none';
+      if (currentChartType === 'doughnut') currentChartType = 'bar';
+    } else {
+      donutTabBtn.style.display = 'inline-flex';
+    }
+  }
+
+  // ==========================================
+  // CASE 1: ĐƠN TIÊU CHÍ (Single Criterion)
+  // ==========================================
+  if (chartSecondaryDim === 'none' || chartSecondaryDim === chartPrimaryDim) {
+    const aggMap = {};
+    filteredData.forEach(item => {
+      const key = getKey(item, chartPrimaryDim);
+      aggMap[key] = (aggMap[key] || 0) + (item.st_vat || 0);
+    });
+
+    let sortedEntries = [];
+    if (chartPrimaryDim === 'thang') {
+      sortedEntries = Object.entries(aggMap).sort((a, b) => {
+        const parse = s => {
+          const p = s.split('/');
+          return p.length === 2 ? [+p[1], +p[0]] : [0, 0];
+        };
+        const [ya, ma] = parse(a[0]);
+        const [yb, mb] = parse(b[0]);
+        return ya !== yb ? ya - yb : ma - mb;
+      });
+    } else {
+      sortedEntries = Object.entries(aggMap).sort((a, b) => b[1] - a[1]);
+    }
+
+    if (sortedEntries.length > 12 && chartPrimaryDim !== 'thang') {
+      const topEntries = sortedEntries.slice(0, 10);
+      const restSum = sortedEntries.slice(10).reduce((sum, e) => sum + e[1], 0);
+      if (restSum > 0) {
+        const restLabel = chartPrimaryDim === 'kho' ? 'Các kho còn lại' : 'Các chi tiết HĐ khác';
+        topEntries.push([restLabel, restSum]);
+      }
+      sortedEntries = topEntries;
+    }
+
+    const fullLabels = sortedEntries.map(e => e[0]);
+    const displayLabels = fullLabels.map(lbl => {
+      if (chartPrimaryDim === 'chi_tiet_hd' && lbl.length > 32) {
+        return lbl.slice(0, 30) + '...';
+      }
+      return lbl;
+    });
+
+    const values = sortedEntries.map(e => +(e[1] / 1e6).toFixed(2));
+    const totalAmountMillions = values.reduce((s, v) => s + v, 0);
+    const maxVal = Math.max(...values, 0);
+
+    const bgColors = fullLabels.map((_, idx) => `hsla(${195 + (idx * 28) % 160}, 80%, 55%, 0.85)`);
+    const borderColors = fullLabels.map((_, idx) => `hsla(${195 + (idx * 28) % 160}, 85%, 65%, 1)`);
+    const isHorizontalBar = currentChartType === 'bar' && (chartPrimaryDim === 'kho' || chartPrimaryDim === 'chi_tiet_hd');
+
+    const chartConfig = {
+      type: currentChartType === 'stacked_bar' ? 'bar' : currentChartType,
+      data: {
+        labels: displayLabels,
+        datasets: [{
+          label: `Số tiền VAT theo ${primaryName} (Triệu VNĐ)`,
+          data: values,
+          backgroundColor: currentChartType === 'line' ? 'rgba(37, 99, 235, 0.18)' : (currentChartType === 'doughnut' ? bgColors : bgColors),
+          borderColor: currentChartType === 'line' ? '#2563eb' : (currentChartType === 'doughnut' ? (isDark ? '#0f172a' : '#ffffff') : borderColors),
+          borderWidth: currentChartType === 'line' ? 2.5 : (currentChartType === 'doughnut' ? 2 : 1.5),
+          borderRadius: (currentChartType === 'bar' || currentChartType === 'stacked_bar') ? 6 : 0,
+          fill: currentChartType === 'line',
+          tension: currentChartType === 'line' ? 0.35 : 0,
+          pointBackgroundColor: '#2563eb',
+          pointBorderColor: '#ffffff',
+          pointBorderWidth: 2,
+          pointRadius: currentChartType === 'line' ? 6 : 0,
+          pointHoverRadius: currentChartType === 'line' ? 9 : 0
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        indexAxis: isHorizontalBar ? 'y' : 'x',
+        layout: {
+          padding: {
+            top: currentChartType !== 'line' && !isHorizontalBar ? 28 : 10,
+            right: isHorizontalBar ? 65 : (currentChartType === 'line' ? 25 : 15),
+            left: 10,
+            bottom: 10
+          }
+        },
+        animation: { duration: 650, easing: 'easeOutQuart' },
+        plugins: {
+          legend: {
+            display: currentChartType === 'doughnut',
+            position: window.innerWidth < 768 ? 'bottom' : 'right',
+            labels: { color: textColor, font: { family: 'Plus Jakarta Sans', size: 11, weight: '500' }, padding: 12, boxWidth: 14 }
+          },
+          tooltip: {
+            backgroundColor: isDark ? 'rgba(15, 23, 42, 0.95)' : '#ffffff',
+            titleColor: isDark ? '#38bdf8' : '#0284c7',
+            bodyColor: isDark ? '#f8fafc' : '#0f172a',
+            borderColor: isDark ? 'rgba(56, 189, 248, 0.3)' : '#cbd5e1',
+            borderWidth: 1,
+            padding: 12,
+            cornerRadius: 8,
+            titleFont: { family: 'Plus Jakarta Sans', weight: '700', size: 12 },
+            bodyFont: { family: 'Plus Jakarta Sans', size: 11 },
+            displayColors: true,
+            callbacks: {
+              title: (items) => {
+                const idx = items[0].dataIndex;
+                const fullTitle = fullLabels[idx] || items[0].label;
+                return `📌 ${fullTitle}`;
+              },
+              label: (item) => {
+                const rawM = item.raw;
+                if (rawM >= 1000) return ` Số tiền VAT: ${(rawM / 1000).toFixed(2)} Tỷ VNĐ`;
+                return ` Số tiền VAT: ${rawM.toLocaleString('vi-VN')} Triệu VNĐ`;
+              },
+              afterLabel: (item) => {
+                const pct = totalAmountMillions > 0 ? ((item.raw / totalAmountMillions) * 100).toFixed(1) : 0;
+                return ` Tỷ trọng: ${pct}%`;
+              }
+            }
+          }
+        },
+        cutout: currentChartType === 'doughnut' ? '65%' : undefined
+      },
+      plugins: [{
+        id: 'filterChartValueLabelsSingle',
+        afterDatasetsDraw(chart) {
+          const { ctx: c, data } = chart;
+          const meta = chart.getDatasetMeta(0);
+          if (!meta || !meta.data) return;
+          c.save();
+          c.font = '700 11px "Plus Jakarta Sans", sans-serif';
+          meta.data.forEach((element, i) => {
+            const val = data.datasets[0].data[i];
+            if (val === undefined || val === null || val <= 0) return;
+            const labelText = val >= 1000 ? (val / 1000).toFixed(2) + ' Tỷ' : val.toLocaleString('vi-VN') + ' Tr';
+            if (currentChartType === 'bar' || currentChartType === 'stacked_bar') {
+              if (isHorizontalBar) {
+                c.textAlign = 'left'; c.textBaseline = 'middle';
+                c.fillStyle = isDark ? '#38bdf8' : '#0284c7';
+                c.fillText(labelText, element.x + 8, element.y);
+              } else {
+                c.textAlign = 'center'; c.textBaseline = 'bottom';
+                c.fillStyle = isDark ? '#38bdf8' : '#0f172a';
+                c.fillText(labelText, element.x, element.y - 6);
+              }
+            } else if (currentChartType === 'line') {
+              c.textAlign = 'center'; c.textBaseline = 'bottom';
+              c.fillStyle = isDark ? '#38bdf8' : '#0284c7';
+              c.fillText(labelText, element.x, element.y - 8);
+            }
+          });
+          c.restore();
+        }
       }]
+    };
+
+    if (currentChartType !== 'doughnut') {
+      chartConfig.options.scales = {
+        x: {
+          beginAtZero: true,
+          suggestedMax: isHorizontalBar ? maxVal * 1.18 : undefined,
+          grid: { color: gridColor },
+          ticks: {
+            color: textColor,
+            font: { family: 'Plus Jakarta Sans', size: 11, weight: '600' },
+            callback: isHorizontalBar ? (val) => val >= 1000 ? (val / 1000).toFixed(1) + ' Tỷ' : val + ' Tr' : undefined
+          },
+          border: { color: gridColor }
+        },
+        y: {
+          beginAtZero: true,
+          suggestedMax: !isHorizontalBar ? maxVal * 1.18 : undefined,
+          grid: { color: gridColor, display: !isHorizontalBar },
+          ticks: {
+            color: textColor,
+            font: { family: 'Plus Jakarta Sans', size: 11, weight: isHorizontalBar ? '600' : '400' },
+            callback: !isHorizontalBar ? (val) => val >= 1000 ? (val / 1000).toFixed(1) + ' Tỷ' : val + ' Tr' : undefined
+          },
+          border: { color: gridColor }
+        }
+      };
+    }
+
+    filterChartInstance = new Chart(ctx, chartConfig);
+    return;
+  }
+
+  // ==========================================
+  // CASE 2: KẾT HỢP 2 TIÊU CHÍ (Multi-Series)
+  // ==========================================
+  const matrix = {};
+  const primTotals = {};
+  const secTotals = {};
+
+  filteredData.forEach(item => {
+    const pKey = getKey(item, chartPrimaryDim);
+    const sKey = getKey(item, chartSecondaryDim);
+    const amount = item.st_vat || 0;
+
+    if (!matrix[pKey]) matrix[pKey] = {};
+    matrix[pKey][sKey] = (matrix[pKey][sKey] || 0) + amount;
+
+    primTotals[pKey] = (primTotals[pKey] || 0) + amount;
+    secTotals[sKey] = (secTotals[sKey] || 0) + amount;
+  });
+
+  // Sort primary keys
+  let primaryKeys = Object.keys(matrix);
+  if (chartPrimaryDim === 'thang') {
+    primaryKeys.sort((a, b) => {
+      const parse = s => {
+        const p = s.split('/');
+        return p.length === 2 ? [+p[1], +p[0]] : [0, 0];
+      };
+      const [ya, ma] = parse(a);
+      const [yb, mb] = parse(b);
+      return ya !== yb ? ya - yb : ma - mb;
+    });
+  } else {
+    primaryKeys.sort((a, b) => primTotals[b] - primTotals[a]);
+  }
+  if (primaryKeys.length > 12 && chartPrimaryDim !== 'thang') {
+    primaryKeys = primaryKeys.slice(0, 10);
+  }
+
+  // Sort secondary keys (series)
+  let secondaryKeys = Object.keys(secTotals);
+  if (chartSecondaryDim === 'thang') {
+    secondaryKeys.sort((a, b) => {
+      const parse = s => {
+        const p = s.split('/');
+        return p.length === 2 ? [+p[1], +p[0]] : [0, 0];
+      };
+      const [ya, ma] = parse(a);
+      const [yb, mb] = parse(b);
+      return ya !== yb ? ya - yb : ma - mb;
+    });
+  } else {
+    secondaryKeys.sort((a, b) => secTotals[b] - secTotals[a]);
+  }
+  if (secondaryKeys.length > 8 && chartSecondaryDim !== 'thang') {
+    secondaryKeys = secondaryKeys.slice(0, 7);
+  }
+
+  const seriesPalette = [
+    '#0284c7', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', 
+    '#3b82f6', '#14b8a6', '#f43f5e', '#64748b', '#06b6d4'
+  ];
+
+  const isStacked = currentChartType === 'stacked_bar';
+  const displayPrimaryLabels = primaryKeys.map(k => (chartPrimaryDim === 'chi_tiet_hd' && k.length > 28 ? k.slice(0, 26) + '...' : k));
+
+  const datasets = secondaryKeys.map((secKey, sIdx) => {
+    const color = seriesPalette[sIdx % seriesPalette.length];
+    const dataVals = primaryKeys.map(pKey => +((matrix[pKey]?.[secKey] || 0) / 1e6).toFixed(2));
+
+    return {
+      label: secKey.length > 28 ? secKey.slice(0, 26) + '...' : secKey,
+      fullLabel: secKey,
+      data: dataVals,
+      backgroundColor: currentChartType === 'line' ? 'transparent' : color,
+      borderColor: color,
+      borderWidth: currentChartType === 'line' ? 2.5 : 1,
+      borderRadius: (currentChartType === 'bar' || isStacked) ? 4 : 0,
+      stack: isStacked ? 'totalStack' : undefined,
+      fill: false,
+      tension: currentChartType === 'line' ? 0.35 : 0,
+      pointBackgroundColor: color,
+      pointBorderColor: '#ffffff',
+      pointBorderWidth: 2,
+      pointRadius: currentChartType === 'line' ? 5 : 0,
+      pointHoverRadius: currentChartType === 'line' ? 8 : 0
+    };
+  });
+
+  const isHorizontalMultiBar = currentChartType === 'bar' && chartPrimaryDim === 'chi_tiet_hd';
+
+  const chartConfig = {
+    type: currentChartType === 'stacked_bar' ? 'bar' : currentChartType,
+    data: {
+      labels: displayPrimaryLabels,
+      datasets: datasets
     },
     options: {
-      indexAxis: 'y',
       responsive: true,
       maintainAspectRatio: false,
-      animation: {
-        duration: 800,
-        easing: 'easeOutQuart'
+      indexAxis: isHorizontalMultiBar ? 'y' : 'x',
+      layout: {
+        padding: {
+          top: 25,
+          right: isHorizontalMultiBar ? 60 : 20,
+          left: 10,
+          bottom: 10
+        }
       },
+      animation: { duration: 650, easing: 'easeOutQuart' },
       plugins: {
-        legend: { display: false },
+        legend: {
+          display: true,
+          position: 'top',
+          labels: {
+            color: textColor,
+            font: { family: 'Plus Jakarta Sans', size: 11, weight: '600' },
+            padding: 14,
+            boxWidth: 14,
+            usePointStyle: currentChartType === 'line'
+          }
+        },
         tooltip: {
-          backgroundColor: isDark ? 'rgba(10, 15, 30, 0.95)' : '#ffffff',
-          titleColor: isDark ? '#06b6d4' : '#0284c7',
+          backgroundColor: isDark ? 'rgba(15, 23, 42, 0.95)' : '#ffffff',
+          titleColor: isDark ? '#38bdf8' : '#0284c7',
           bodyColor: isDark ? '#f8fafc' : '#0f172a',
-          borderColor: isDark ? 'rgba(6, 182, 212, 0.35)' : '#e2e8f0',
+          borderColor: isDark ? 'rgba(56, 189, 248, 0.3)' : '#cbd5e1',
           borderWidth: 1,
-          padding: 14,
-          cornerRadius: 10,
-          titleFont: { family: 'Plus Jakarta Sans', weight: '700', size: 13 },
-          bodyFont: { family: 'Plus Jakarta Sans', size: 12 },
-          displayColors: true,
-          boxPadding: 6,
+          padding: 12,
+          cornerRadius: 8,
+          titleFont: { family: 'Plus Jakarta Sans', weight: '700', size: 12 },
+          bodyFont: { family: 'Plus Jakarta Sans', size: 11 },
           callbacks: {
-            title: (items) => `🏭 ${items[0].label}`,
-            label: (item) => {
-              const val = item.raw;
-              if (val >= 1000) {
-                return ` Chi phí: ${(val / 1000).toFixed(2)} Tỷ VNĐ`;
-              }
-              return ` Chi phí: ${val.toLocaleString('vi-VN')} Triệu VNĐ`;
+            title: (items) => {
+              const pIdx = items[0].dataIndex;
+              const fullP = primaryKeys[pIdx] || items[0].label;
+              return `📌 ${primaryName}: ${fullP}`;
             },
-            afterLabel: (item) => {
-              const total = values.reduce((s, v) => s + v, 0);
-              const pct = total > 0 ? ((item.raw / total) * 100).toFixed(1) : 0;
-              return ` Tỷ trọng: ${pct}%`;
+            label: (item) => {
+              const ds = datasets[item.datasetIndex];
+              const fullSec = ds.fullLabel || ds.label;
+              const val = item.raw;
+              const valText = val >= 1000 ? `${(val / 1000).toFixed(2)} Tỷ` : `${val.toLocaleString('vi-VN')} Tr`;
+              return ` ${fullSec}: ${valText} VNĐ`;
+            },
+            footer: (items) => {
+              const pIdx = items[0].dataIndex;
+              const pKey = primaryKeys[pIdx];
+              const totalP = primTotals[pKey] || 0;
+              const totalP_M = +(totalP / 1e6).toFixed(2);
+              const totalText = totalP_M >= 1000 ? `${(totalP_M / 1000).toFixed(2)} Tỷ` : `${totalP_M.toLocaleString('vi-VN')} Tr`;
+              return `∑ TỔNG MỤC: ${totalText} VNĐ`;
             }
           }
         }
       },
       scales: {
-        y: {
+        x: {
+          stacked: isStacked,
+          grid: { color: gridColor },
           ticks: {
             color: textColor,
             font: { family: 'Plus Jakarta Sans', size: 11, weight: '600' }
           },
-          grid: { display: false },
-          border: { color: isDark ? 'rgba(255,255,255,0.1)' : '#e2e8f0' }
+          border: { color: gridColor }
         },
-        x: {
+        y: {
+          stacked: isStacked,
           beginAtZero: true,
+          grid: { color: gridColor },
           ticks: {
             color: textColor,
             font: { family: 'Plus Jakarta Sans', size: 11 },
-            callback: (val) => {
-              if (val >= 1000) return (val / 1000).toFixed(1) + ' Tỷ';
-              return val + ' Tr';
-            }
+            callback: (val) => val >= 1000 ? (val / 1000).toFixed(1) + ' Tỷ' : val + ' Tr'
           },
-          grid: { color: gridColor },
-          border: { display: false }
+          border: { color: gridColor }
         }
       }
     },
     plugins: [{
-      // Plugin: draw value labels to the right of each bar
-      id: 'barValueLabels',
+      id: 'filterChartValueLabelsMulti',
       afterDatasetsDraw(chart) {
+        if (isStacked) return; // Do not clutter individual stacked segments
         const { ctx: c, data } = chart;
-        const meta = chart.getDatasetMeta(0);
         c.save();
-        c.font = '600 11px "Plus Jakarta Sans"';
-        c.textAlign = 'left';
-        c.textBaseline = 'middle';
-        meta.data.forEach((bar, i) => {
-          const val = data.datasets[0].data[i];
-          let label;
-          if (val >= 1000) {
-            label = (val / 1000).toFixed(1) + ' Tỷ';
-          } else {
-            label = val.toLocaleString('vi-VN') + ' Tr';
-          }
-          c.fillStyle = borderColors[i] || '#06b6d4';
-          c.fillText(label, bar.x + 8, bar.y);
+        c.font = '700 10px "Plus Jakarta Sans", sans-serif';
+
+        chart.data.datasets.forEach((dataset, dIdx) => {
+          const meta = chart.getDatasetMeta(dIdx);
+          if (!meta || !meta.data || meta.hidden) return;
+
+          meta.data.forEach((element, i) => {
+            const val = dataset.data[i];
+            if (val === undefined || val === null || val <= 0) return;
+            const labelText = val >= 1000 ? (val / 1000).toFixed(1) + ' Tỷ' : val.toLocaleString('vi-VN') + ' Tr';
+
+            if (currentChartType === 'bar') {
+              if (isHorizontalMultiBar) {
+                c.textAlign = 'left'; c.textBaseline = 'middle';
+                c.fillStyle = dataset.borderColor;
+                c.fillText(labelText, element.x + 6, element.y);
+              } else {
+                c.textAlign = 'center'; c.textBaseline = 'bottom';
+                c.fillStyle = isDark ? '#f8fafc' : '#0f172a';
+                c.fillText(labelText, element.x, element.y - 4);
+              }
+            } else if (currentChartType === 'line') {
+              c.textAlign = 'center'; c.textBaseline = 'bottom';
+              c.fillStyle = dataset.borderColor;
+              c.fillText(labelText, element.x, element.y - 6);
+            }
+          });
         });
         c.restore();
       }
     }]
-  });
+  };
+
+  filterChartInstance = new Chart(ctx, chartConfig);
 }
 
 // Render Chart.js Visualizations

@@ -1033,12 +1033,6 @@
    padding: 1rem 0.5rem 0.5rem;
  }
 
- #chart-warehouse-section .card-header {
-   border-bottom: 1px solid var(--border-color);
-   padding-bottom: 1rem;
-   margin-bottom: 0.5rem;
- }
-
  @media (max-width: 768px) {
    .chart-wrapper {
      height: 320px;
@@ -1375,13 +1369,331 @@
    color: #94a3b8;
  }
 
- .auth-sync-value {
-   font-weight: 700;
-   color: var(--text-main, #0f172a);
-   font-feature-settings: "tnum";
-   text-align: right;
- }
+  .auth-sync-value {
+    font-weight: 700;
+    color: var(--text-main, #0f172a);
+    font-feature-settings: "tnum";
+    text-align: right;
+  }
 
- [data-theme="dark"] .auth-sync-value {
-   color: #f8fafc;
- }
+  [data-theme="dark"] .auth-sync-value {
+    color: #f8fafc;
+  }
+
+  /* ==========================================================================
+     FILTER ANALYTICS CHART BUTTON & MODAL DIALOG SYSTEM
+     ========================================================================== */
+  .btn-chart-modal {
+    background: linear-gradient(135deg, #2563eb 0%, #7c3aed 100%);
+    color: #ffffff !important;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    box-shadow: 0 4px 14px rgba(37, 99, 235, 0.3);
+    padding: 0.55rem 1.1rem;
+    font-size: 0.82rem;
+    font-weight: 700;
+    border-radius: var(--radius-sm);
+  }
+
+  .btn-chart-modal:hover {
+    background: linear-gradient(135deg, #1d4ed8 0%, #6d28d9 100%);
+    transform: translateY(-2px);
+    box-shadow: 0 6px 20px rgba(124, 58, 237, 0.45);
+    color: #ffffff !important;
+  }
+
+  /* Modal Overlay */
+  .chart-modal-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1.25rem;
+    animation: chartModalFadeIn 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @keyframes chartModalFadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  .chart-modal-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.68);
+    backdrop-filter: blur(10px) saturate(180%);
+    -webkit-backdrop-filter: blur(10px) saturate(180%);
+  }
+
+  .chart-modal-dialog {
+    position: relative;
+    z-index: 1001;
+    width: 100%;
+    max-width: 980px;
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-lg), 0 25px 60px rgba(0, 0, 0, 0.35);
+    overflow: hidden;
+    animation: chartModalSlideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @keyframes chartModalSlideUp {
+    from {
+      opacity: 0;
+      transform: translateY(24px) scale(0.97);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  .chart-modal-header {
+    padding: 1.15rem 1.75rem;
+    border-bottom: 1px solid var(--border-color);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--bg-header);
+    backdrop-filter: blur(16px);
+  }
+
+  .chart-modal-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+  }
+
+  .chart-modal-icon {
+    width: 44px;
+    height: 44px;
+    border-radius: var(--radius-md);
+    background: linear-gradient(135deg, #0284c7 0%, #2563eb 50%, #7c3aed 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-size: 1.25rem;
+    box-shadow: 0 4px 16px rgba(37, 99, 235, 0.3);
+  }
+
+  .chart-modal-title {
+    font-size: 1.15rem;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+    color: var(--text-main);
+    margin: 0;
+  }
+
+  .chart-modal-subtitle {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    margin: 2px 0 0 0;
+  }
+
+  .chart-modal-close {
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-color);
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.05rem;
+    transition: var(--transition);
+  }
+
+  .chart-modal-close:hover {
+    background: rgba(239, 68, 68, 0.12);
+    color: #ef4444;
+    border-color: rgba(239, 68, 68, 0.35);
+    transform: rotate(90deg);
+  }
+
+  /* Modal Quick Stats Chips */
+  .chart-modal-stats {
+    display: flex;
+    gap: 0.75rem;
+    padding: 0.75rem 1.75rem;
+    background: var(--table-header-bg);
+    border-bottom: 1px solid var(--border-color);
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .chart-stat-chip {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.81rem;
+    color: var(--text-muted);
+    background: var(--bg-secondary);
+    padding: 0.35rem 0.85rem;
+    border-radius: 20px;
+    border: 1px solid var(--border-color);
+  }
+
+  .chart-stat-chip .chip-label {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-weight: 600;
+  }
+
+  .chart-stat-chip .chip-val {
+    font-weight: 700;
+    color: var(--text-main);
+    font-feature-settings: "tnum";
+  }
+
+  .chart-stat-chip .chip-val.highlight-cyan {
+    color: var(--accent-cyan);
+    font-weight: 800;
+  }
+
+  .chart-stat-chip .chip-val.highlight-purple {
+    color: var(--accent-purple);
+    font-weight: 800;
+  }
+
+  /* Modal Toolbar: Tab Selectors */
+  .chart-modal-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.8rem 1.75rem;
+    border-bottom: 1px solid var(--border-color);
+    gap: 1rem;
+    flex-wrap: wrap;
+    background: var(--bg-card);
+  }
+
+  .toolbar-group {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+  }
+
+  .toolbar-label {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  .chart-tab-group {
+    display: inline-flex;
+    background: var(--table-header-bg);
+    padding: 3px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-color);
+    gap: 3px;
+  }
+
+  .chart-tab-btn {
+    border: none;
+    background: transparent;
+    padding: 0.35rem 0.85rem;
+    border-radius: 6px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: var(--transition);
+    user-select: none;
+  }
+
+  .chart-tab-btn:hover {
+    color: var(--text-main);
+  }
+
+  .chart-tab-btn.active {
+    background: var(--bg-secondary);
+    color: var(--accent-blue) !important;
+    font-weight: 700;
+    box-shadow: var(--shadow-sm);
+    border: 1px solid var(--border-color);
+  }
+
+  [data-theme="dark"] .chart-tab-btn.active {
+    color: #38bdf8 !important;
+    background: rgba(30, 41, 59, 0.9);
+    border-color: rgba(56, 189, 248, 0.3);
+  }
+
+  /* Modal Body Canvas Wrapper */
+  .chart-modal-body {
+    padding: 1.25rem 1.75rem;
+    overflow-y: auto;
+    flex: 1;
+    min-height: 400px;
+    max-height: 520px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg-card);
+  }
+
+  .chart-modal-canvas-wrap {
+    position: relative;
+    width: 100%;
+    height: 420px;
+    min-height: 380px;
+  }
+
+  /* Modal Footer */
+  .chart-modal-footer {
+    padding: 0.85rem 1.75rem;
+    border-top: 1px solid var(--border-color);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--bg-header);
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+
+  .chart-modal-footer-hint {
+    font-size: 0.78rem;
+    color: var(--text-dim);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  @media (max-width: 768px) {
+    .chart-modal-dialog {
+      max-height: 95vh;
+    }
+    .chart-modal-header,
+    .chart-modal-stats,
+    .chart-modal-toolbar,
+    .chart-modal-body,
+    .chart-modal-footer {
+      padding: 0.75rem 1rem;
+    }
+    .chart-modal-canvas-wrap {
+      height: 320px;
+      min-height: 280px;
+    }
+    .chart-tab-btn {
+      padding: 0.3rem 0.55rem;
+      font-size: 0.74rem;
+    }
+  }
