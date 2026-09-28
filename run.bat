@@ -93,6 +93,7 @@ REM --- BUOC 6: Mo Trinh Duyet va Khoi dong Server ---
 echo.
 echo [3/3] Dang khoi dong Server va mo Dashboard tren http://localhost:8080 ...
 start "" "%VENV_DIR%\Scripts\pythonw.exe" "%TARGET_DIR%\server.py"
+ping 127.0.0.1 -n 3 >nul
 start "" "http://localhost:8080"
 
 echo.

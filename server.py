@@ -1,4 +1,5 @@
 import http.server
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 import socketserver
 import os
 import time
@@ -11,25 +12,35 @@ import subprocess
 import openpyxl
 import shutil
 
+# Đảm bảo pythonw không bị crash khi ghi vào stdout/stderr rỗng
+class NullWriter:
+    def write(self, s): pass
+    def flush(self): pass
+
+if sys.stdout is None:
+    sys.stdout = NullWriter()
+if sys.stderr is None:
+    sys.stderr = NullWriter()
+
 # --- Logging: ghi ra cả console và file để debug khi chạy pythonw ---
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_PATH = os.path.join(BASE_DIR, 'server.log')
+
+handlers = [logging.FileHandler(LOG_PATH, encoding='utf-8', mode='a')]
+if not isinstance(sys.stdout, NullWriter):
+    try:
+        sys.stdout.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
+    handlers.append(logging.StreamHandler(sys.stdout))
 
 logging.basicConfig(
     level=logging.INFO,
     format='[%(asctime)s] %(message)s',
     datefmt='%H:%M:%S',
-    handlers=[
-        logging.FileHandler(LOG_PATH, encoding='utf-8', mode='w'),
-        logging.StreamHandler(sys.stdout)
-    ]
+    handlers=handlers
 )
 log = logging.getLogger('dashboard')
-
-try:
-    sys.stdout.reconfigure(encoding='utf-8')
-except Exception:
-    pass
 
 def clean_str(val):
     if val is None:
@@ -181,18 +192,17 @@ $wb.Close($false)
 $excel.Quit()
 [System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) | Out-Null
 
-$rows = @()
 $maxR = $data.GetLength(0)
 $maxC = $data.GetLength(1)
+$list = [System.Collections.Generic.List[object]]::new($maxR)
 for ($r = 1; $r -le $maxR; $r++) {{
-    $row = @()
+    $row = [System.Collections.Generic.List[object]]::new($maxC)
     for ($c = 1; $c -le $maxC; $c++) {{
-        $val = $data[$r, $c]
-        $row += $val
+        $row.Add($data[$r, $c])
     }}
-    $rows += ,$row
+    $list.Add($row)
 }}
-$json = $rows | ConvertTo-Json -Depth 5 -Compress
+$json = $list | ConvertTo-Json -Depth 5 -Compress
 [System.IO.File]::WriteAllText('{json_out}', $json, [System.Text.Encoding]::UTF8)
 """
     try:
@@ -423,9 +433,15 @@ def extract_excel_data(force=False):
         extract_lock.release()
 
 
-class AutoUpdateHandler(http.server.SimpleHTTPRequestHandler):
+class AutoUpdateHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=DIRECTORY, **kwargs)
+
+    def log_message(self, format, *args):
+        log.info("%s - - %s" % (self.address_string(), format % args))
+
+    def log_error(self, format, *args):
+        log.error("%s - - %s" % (self.address_string(), format % args))
 
     def end_headers(self):
         self.send_header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
@@ -443,8 +459,6 @@ class AutoUpdateHandler(http.server.SimpleHTTPRequestHandler):
                 res = json.dumps({"status": "ok", "success": success}).encode('utf-8')
                 self.wfile.write(res)
                 return
-            elif self.path in ('/', '/index.html') or self.path.startswith('/index.html'):
-                extract_excel_data(force=True)
         except Exception as e:
             log.error(f"Lỗi trong do_GET: {e}")
         return super().do_GET()
@@ -468,6 +482,13 @@ def kill_old_server_on_port(port):
     except Exception as e:
         log.warning(f"Không thể kiểm tra port cũ: {e}")
 
+def kill_zombie_excel():
+    """Tự động dọn dẹp các tiến trình EXCEL.EXE chạy ngầm bị treo."""
+    try:
+        subprocess.run(['taskkill', '/F', '/IM', 'EXCEL.EXE'], capture_output=True, timeout=5)
+    except Exception:
+        pass
+
 
 if __name__ == '__main__':
     import argparse
@@ -475,7 +496,7 @@ if __name__ == '__main__':
     parser.add_argument('--sync-only', action='store_true', help='Chỉ đồng bộ file từ OneDrive và cập nhật dữ liệu JS rồi thoát')
     args = parser.parse_args()
 
-    # Tắt server cũ trên port 8080 trước để giải phóng file lock (nếu server ngầm đang chạy)
+    # Dọn dẹp tiến trình cũ và giải phóng port
     kill_old_server_on_port(PORT)
 
     if args.sync_only:
@@ -497,25 +518,39 @@ if __name__ == '__main__':
     log.info(f"File Excel: {EXCEL_PATH}")
     log.info(f"File Excel tồn tại: {os.path.exists(EXCEL_PATH)}")
 
-    # Kill server cũ nếu còn chạy trên port
-    kill_old_server_on_port(PORT)
+    # Kiểm tra nếu chưa có dashboard_data.js thì mới trích xuất lần đầu
+    if not os.path.exists(JS_DATA_PATH):
+        def bg_extract():
+            try:
+                extract_excel_data(force=True)
+            except Exception as e:
+                log.warning(f"Không thể đọc Excel lúc khởi động: {e}")
+        threading.Thread(target=bg_extract, daemon=True).start()
 
-    # Đọc Excel ở luồng phụ lúc khởi động để không chặn HTTP server lắng nghe
-    def bg_extract():
-        try:
-            extract_excel_data()
-        except Exception as e:
-            log.warning(f"Không thể đọc Excel lúc khởi động: {e}. Đang dùng dữ liệu đã cache...")
+    # Luồng giám sát ngầm: kiểm tra file OneDrive mỗi 30s nếu có thay đổi thì tự động đồng bộ
+    def bg_watcher():
+        while True:
+            time.sleep(30)
+            try:
+                src = find_source_excel()
+                if src and os.path.exists(src):
+                    mtime_src = os.path.getmtime(src)
+                    mtime_dst = os.path.getmtime(EXCEL_PATH) if os.path.exists(EXCEL_PATH) else 0
+                    if mtime_src > mtime_dst:
+                        log.info("Phát hiện file Excel trên OneDrive đã được cập nhật. Đang tự động đồng bộ ngầm...")
+                        extract_excel_data(force=True)
+            except Exception:
+                pass
 
-    threading.Thread(target=bg_extract, daemon=True).start()
+    threading.Thread(target=bg_watcher, daemon=True).start()
 
-    socketserver.TCPServer.allow_reuse_address = True
+    ThreadingHTTPServer.allow_reuse_address = True
     try:
-        with socketserver.TCPServer(("", PORT), AutoUpdateHandler) as httpd:
+        with ThreadingHTTPServer(("", PORT), AutoUpdateHandler) as httpd:
             log.info(f"Server đang chạy tại http://localhost:{PORT}")
-            log.info("Mỗi khi bạn mở hoặc F5 lại trang Dashboard, server sẽ tự kiểm tra và đọc file Excel mới nhất!")
+            log.info("Dashboard sẵn sàng phục vụ tức thì (instant load)!")
             httpd.serve_forever()
-    except Exception as e:
-        log.error(f"KHÔNG THỂ KHỞI ĐỘNG SERVER: {e}")
-        log.error(f"Port {PORT} có thể đang bị chiếm. Hãy thử chạy lại hoặc kiểm tra tasklist.")
-        time.sleep(5)
+    except BaseException as e:
+        log.error(f"SERVER DỪNG HOẠT ĐỘNG: {type(e)} - {e}", exc_info=True)
+        time.sleep(2)
+
