@@ -110,7 +110,7 @@
       <div class="brand-text">
         <h1>BÁO CÁO CHI PHÍ BỘ PHẬN</h1>
         <p>
-          <i class="fas fa-file-excel" style="color:#10b981; margin-right:4px;"></i> Theo Dõi Hợp Đồng - Sheet CHI
+          <i class="fas fa-file-excel" style="color:#10b981; margin-right:4px;"></i> Theo Dõi Hợp Đồng - <span id="header-sheet-name">Sheet DATA CHI</span>
           <span id="sync-badge" style="margin-left: 12px; padding: 2px 8px; background: rgba(16,185,129,0.15); color: #34d399; border: 1px solid rgba(16,185,129,0.3); border-radius: 12px; font-size: 0.75rem;">
             <i class="fas fa-sync-alt fa-spin" style="margin-right: 4px;"></i> Đang kết nối...
           </span>
@@ -352,6 +352,25 @@
         </div>
       </div>
 
+      <!-- Thanh lọc nhanh Tình trạng thanh toán & Rà soát dữ liệu thiếu (Phương án 2) -->
+      <div class="quick-audit-bar" id="quick-audit-bar">
+        <span class="quick-audit-label"><i class="fas fa-filter-circle-dollar"></i> Lọc nhanh hồ sơ:</span>
+        <div class="quick-audit-chips">
+          <button type="button" class="audit-chip active" data-audit="all" id="audit-chip-all">
+            <i class="fas fa-layer-group"></i> Tất cả <span class="audit-count" id="audit-count-all">0</span>
+          </button>
+          <button type="button" class="audit-chip audit-chip-amber" data-audit="missing_tt" id="audit-chip-missing-tt" title="Lọc các mục chưa có Ngày đề nghị thanh toán (Cột M)">
+            <i class="fas fa-clock"></i> Chưa có ngày TT <span class="audit-count" id="audit-count-missing-tt">0</span>
+          </button>
+          <button type="button" class="audit-chip audit-chip-emerald" data-audit="has_tt" id="audit-chip-has-tt" title="Lọc các mục đã có Ngày đề nghị thanh toán">
+            <i class="fas fa-check-double"></i> Đã có ngày TT <span class="audit-count" id="audit-count-has-tt">0</span>
+          </button>
+          <button type="button" class="audit-chip audit-chip-rose" data-audit="missing_kho" id="audit-chip-missing-kho" title="Lọc các mục chưa phân bổ Kho / Địa điểm (Kho = Khác)">
+            <i class="fas fa-triangle-exclamation"></i> Thiếu thông tin Kho (Khác) <span class="audit-count" id="audit-count-missing-kho">0</span>
+          </button>
+        </div>
+      </div>
+
       <div class="data-table-container">
         <table class="data-table" id="detail-table">
           <thead>
@@ -494,6 +513,9 @@
   <footer class="app-footer">
     <p>Dashboard Phân Tích Chi Phí Hợp Đồng &copy; 2026 - Dự án AI AGI_2</p>
   </footer>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
 
   <!-- JS Scripts -->
   <script>

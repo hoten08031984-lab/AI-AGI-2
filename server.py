@@ -170,6 +170,28 @@ def sync_from_source_excel(force=False):
         log.warning(f"Lỗi khi chép đè file Excel từ OneDrive: {e}")
     return False
 
+def _com_retry(fn, retries=30, delay=0.5):
+    """Gọi thao tác COM kèm retry để tránh lỗi Call was rejected by callee khi Excel giải mã DRM."""
+    for i in range(retries):
+        try:
+            return fn()
+        except Exception:
+            if i == retries - 1:
+                raise
+            time.sleep(delay)
+
+def _find_target_sheet_name(sheet_names):
+    """Tìm tên sheet chi phí ưu tiên: DATA CHI -> CHI -> chứa CHI."""
+    normalized = [(name, clean_str(name).upper()) for name in sheet_names]
+    for preferred in ('DATA CHI', 'CHI'):
+        for orig, norm in normalized:
+            if norm == preferred:
+                return orig
+    for orig, norm in normalized:
+        if 'CHI' in norm:
+            return orig
+    return None
+
 def read_excel_via_powershell(abs_path):
     """Đọc dữ liệu Excel qua PowerShell COM Bridge (hỗ trợ 100% file mã hóa DRM / Sensitivity Label)."""
     import subprocess
@@ -177,67 +199,135 @@ def read_excel_via_powershell(abs_path):
     full_path = os.path.abspath(abs_path).replace("'", "''")
     json_out = os.path.join(BASE_DIR, "_temp_extracted_data.json").replace("'", "''")
     ps_script = f"""
-$ErrorActionPreference = 'SilentlyContinue'
-$excel = New-Object -ComObject Excel.Application
-$excel.Visible = $false
-$excel.DisplayAlerts = $false
-$excel.ScreenUpdating = $false
-$excel.AutomationSecurity = 1
-$wb = $excel.Workbooks.Open('{full_path}', 0, $true)
-Start-Sleep -Milliseconds 800
-$ws = $wb.Sheets.Item('CHI')
-$usedRange = $ws.UsedRange
-$data = $usedRange.Value2
-$wb.Close($false)
-$excel.Quit()
-[System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) | Out-Null
-
-$maxR = $data.GetLength(0)
-$maxC = $data.GetLength(1)
-$list = [System.Collections.Generic.List[object]]::new($maxR)
-for ($r = 1; $r -le $maxR; $r++) {{
-    $row = [System.Collections.Generic.List[object]]::new($maxC)
-    for ($c = 1; $c -le $maxC; $c++) {{
-        $row.Add($data[$r, $c])
+$ErrorActionPreference = 'Stop'
+$excel = $null
+$wb = $null
+try {{
+    $excel = New-Object -ComObject Excel.Application
+    $excel.Visible = $false
+    $excel.DisplayAlerts = $false
+    $excel.ScreenUpdating = $false
+    $excel.AutomationSecurity = 1
+    $wb = $excel.Workbooks.Open('{full_path}', 0, $true)
+    $ws = $null
+    for ($retry = 0; $retry -lt 30; $retry++) {{
+        try {{
+            $sheets = $wb.Sheets
+            $count = $sheets.Count
+            $names = @()
+            for ($i = 1; $i -le $count; $i++) {{
+                $names += $sheets.Item($i).Name
+            }}
+            foreach ($pref in @('DATA CHI', 'CHI')) {{
+                foreach ($n in $names) {{
+                    if ($n.Trim().ToUpper() -eq $pref) {{
+                        $ws = $sheets.Item($n)
+                        break
+                    }}
+                }}
+                if ($ws) {{ break }}
+            }}
+            if (-not $ws) {{
+                foreach ($n in $names) {{
+                    if ($n.Trim().ToUpper().Contains('CHI')) {{
+                        $ws = $sheets.Item($n)
+                        break
+                    }}
+                }}
+            }}
+            if ($ws) {{ break }}
+            Start-Sleep -Milliseconds 500
+        }} catch {{
+            Start-Sleep -Milliseconds 500
+        }}
     }}
-    $list.Add($row)
+    if (-not $ws) {{
+        throw 'Khong tim thay sheet DATA CHI hoac CHI trong workbook.'
+    }}
+    $usedRange = $ws.UsedRange
+    $data = $usedRange.Value2
+    $maxR = $data.GetLength(0)
+    $maxC = $data.GetLength(1)
+    $list = [System.Collections.Generic.List[object]]::new($maxR)
+    for ($r = 1; $r -le $maxR; $r++) {{
+        $row = [System.Collections.Generic.List[object]]::new($maxC)
+        for ($c = 1; $c -le $maxC; $c++) {{
+            $cellVal = $data.GetValue($r, $c)
+            [void]$row.Add($cellVal)
+        }}
+        [void]$list.Add($row)
+    }}
+    $payload = @{{
+        sheet = $ws.Name
+        rows = $list
+    }}
+    $json = $payload | ConvertTo-Json -Depth 5 -Compress
+    [System.IO.File]::WriteAllText('{json_out}', $json, [System.Text.Encoding]::UTF8)
+}} finally {{
+    if ($wb) {{ try {{ $wb.Close($false) }} catch {{}} }}
+    if ($excel) {{
+        try {{ $excel.Quit() }} catch {{}}
+        try {{ [System.Runtime.InteropServices.Marshal]::ReleaseComObject($excel) | Out-Null }} catch {{}}
+    }}
 }}
-$json = $list | ConvertTo-Json -Depth 5 -Compress
-[System.IO.File]::WriteAllText('{json_out}', $json, [System.Text.Encoding]::UTF8)
 """
     try:
         cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script]
-        proc = subprocess.run(cmd, capture_output=True, timeout=30)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
         if os.path.exists(json_out):
             with open(json_out, 'r', encoding='utf-8-sig') as f:
-                vals = json.load(f)
+                data_obj = json.load(f)
             try: os.remove(json_out)
             except: pass
+            if isinstance(data_obj, dict):
+                vals = data_obj.get('rows')
+                sheet_name = data_obj.get('sheet') or 'DATA CHI'
+            else:
+                vals = data_obj
+                sheet_name = 'DATA CHI'
             if vals and len(vals) > 0:
-                log.info(f"  -> Đọc thành công qua PowerShell COM Bridge ({len(vals)} dòng).")
-                return vals
+                log.info(f"  -> Đọc thành công qua PowerShell COM Bridge (Sheet '{sheet_name}', {len(vals)} dòng).")
+                return vals, sheet_name
+        if proc.stderr:
+            log.warning(f"  -> PowerShell COM Bridge cảnh báo: {proc.stderr.strip()}")
     except Exception as e_ps:
         log.warning(f"  -> PowerShell COM Bridge gặp lỗi: {e_ps}")
         if os.path.exists(json_out):
             try: os.remove(json_out)
             except: pass
-    return None
+    return None, None
 
-def extract_excel_data(force=False):
-    global last_mtime, last_check_time
+last_sync_info = {}
+last_extract_error = ""
+
+def extract_excel_data(force=False, skip_sync=False):
+    global last_mtime, last_check_time, last_sync_info, last_extract_error
     
     now = time.time()
     if not force and now - last_check_time < 2:
         return False
 
-    if not extract_lock.acquire(blocking=False):
-        return False
+    if force:
+        acquired = extract_lock.acquire(timeout=45)
+        if not acquired:
+            last_extract_error = "Quá thời gian chờ khóa trích xuất dữ liệu."
+            log.warning(last_extract_error)
+            return False
+        if time.time() - last_check_time < 5 and os.path.exists(JS_DATA_PATH) and not skip_sync:
+            extract_lock.release()
+            return True
+    else:
+        if not extract_lock.acquire(blocking=False):
+            return False
         
     try:
-        last_check_time = now
-        sync_from_source_excel(force=force)
+        last_check_time = time.time()
+        last_extract_error = ""
+        if not skip_sync:
+            sync_from_source_excel(force=force)
 
         if not os.path.exists(EXCEL_PATH):
+            last_extract_error = f"Không tìm thấy file Excel tại: {EXCEL_PATH}"
             print(f"File Excel not found: {EXCEL_PATH}")
             return False
         
@@ -248,22 +338,29 @@ def extract_excel_data(force=False):
         log.info(f"Phát hiện kiểm tra Excel (Force={force})! Đang đọc và cập nhật dữ liệu...")
         
         vals = None
+        detected_sheet = 'DATA CHI'
         abs_src = os.path.abspath(EXCEL_PATH)
 
         # 1. Strategy 1: openpyxl (nhanh, chuẩn cho file .xlsx thông thường)
         try:
             wb_ox = openpyxl.load_workbook(abs_src, data_only=True)
-            if 'CHI' in wb_ox.sheetnames:
-                ws_ox = wb_ox['CHI']
+            target_sheet = _find_target_sheet_name(wb_ox.sheetnames)
+            if target_sheet:
+                ws_ox = wb_ox[target_sheet]
                 vals = [list(row) for row in ws_ox.iter_rows(values_only=True)]
-                log.info(f"  -> Đọc thành công bằng openpyxl.")
+                detected_sheet = target_sheet
+                log.info(f"  -> Đọc thành công bằng openpyxl (Sheet '{target_sheet}').")
+            else:
+                log.warning(f"  -> openpyxl không tìm thấy sheet CHI/DATA CHI trong {wb_ox.sheetnames}")
             wb_ox.close()
         except Exception as e_ox:
             log.info(f"  -> openpyxl không đọc được ({e_ox}), chuyển sang PowerShell COM Bridge...")
 
         # 2. Strategy 2: PowerShell COM Bridge (tương thích 100% DRM / Sensitivity Label của SABECO)
         if not vals:
-            vals = read_excel_via_powershell(abs_src)
+            vals, ps_sheet = read_excel_via_powershell(abs_src)
+            if ps_sheet:
+                detected_sheet = ps_sheet
 
         # 3. Strategy 3: win32com fallback
         if not vals:
@@ -272,27 +369,40 @@ def extract_excel_data(force=False):
                 import win32com.client as win32
 
                 pythoncom.CoInitialize()
-                _excel = win32.Dispatch('Excel.Application')
-                _excel.Visible = False
-                _excel.DisplayAlerts = False
-                _excel.AutomationSecurity = 1
+                _excel = win32.DispatchEx('Excel.Application')
+                _com_retry(lambda: setattr(_excel, 'Visible', False))
+                _com_retry(lambda: setattr(_excel, 'DisplayAlerts', False))
+                _com_retry(lambda: setattr(_excel, 'AutomationSecurity', 1))
+                _wb = None
                 try:
-                    _wb = _excel.Workbooks.Open(abs_src, 0, True)
-                    time.sleep(1)
-                    ws = _wb.Sheets('CHI')
-                    vals = ws.UsedRange.Value
-                    log.info(f"  -> Đọc thành công bằng win32com ({len(vals) if vals else 0} dòng).")
-                    try: _wb.Close(False)
-                    except: pass
+                    _wb = _com_retry(lambda: _excel.Workbooks.Open(abs_src, 0, True))
+                    sheet_count = _com_retry(lambda: _wb.Sheets.Count)
+                    sheet_names = [
+                        _com_retry(lambda idx=i: _wb.Sheets.Item(idx).Name)
+                        for i in range(1, sheet_count + 1)
+                    ]
+                    target_sheet = _find_target_sheet_name(sheet_names)
+                    if not target_sheet:
+                        raise ValueError(f"Không tìm thấy sheet CHI/DATA CHI trong {sheet_names}")
+                    ws = _com_retry(lambda: _wb.Sheets.Item(target_sheet))
+                    vals = _com_retry(lambda: ws.UsedRange.Value)
+                    detected_sheet = target_sheet
+                    log.info(f"  -> Đọc thành công bằng win32com (Sheet '{target_sheet}', {len(vals) if vals else 0} dòng).")
                 finally:
-                    try: _excel.Quit()
+                    if _wb is not None:
+                        try: _com_retry(lambda: _wb.Close(False), retries=5, delay=0.2)
+                        except: pass
+                    try: _com_retry(lambda: _excel.Quit(), retries=5, delay=0.2)
                     except: pass
                     pythoncom.CoUninitialize()
             except Exception as e_win32:
+                last_extract_error = f"Không đọc được dữ liệu Excel ({e_win32})"
                 log.error(f"  -> win32com không đọc được dữ liệu: {e_win32}")
 
         if not vals:
-            log.error(f"  -> Không đọc được dữ liệu Excel từ bất kỳ phương thức nào.")
+            if not last_extract_error:
+                last_extract_error = "Không đọc được dữ liệu Excel từ bất kỳ phương thức nào."
+            log.error(f"  -> {last_extract_error}")
             return False
 
         clean_rows = []
@@ -416,18 +526,21 @@ def extract_excel_data(force=False):
             'last_updated': time.strftime('%Y-%m-%d %H:%M:%S'),
             'total_rows': len(processed_items),
             'latest_record_date': latest_record_date_str,
-            'latest_period': max_month_str if max_month_score > 0 else ''
+            'latest_period': max_month_str if max_month_score > 0 else '',
+            'sheet_name': detected_sheet
         }
         
         with open(JS_DATA_PATH, 'w', encoding='utf-8') as f:
             f.write(f'window.SYNC_INFO = {json.dumps(sync_info, ensure_ascii=False)};\n')
             f.write('window.RAW_DATA = ' + json.dumps(processed_items, ensure_ascii=False) + ';')
 
+        last_sync_info = sync_info
         last_mtime = current_mtime
         log.info(f"Cập nhật thành công! Tổng số {len(processed_items)} dòng.")
         return True
     except Exception as e:
-        log.error(f"Lỗi khi đọc file Excel: {e}", exc_info=True)
+        last_extract_error = f"Lỗi khi đọc file Excel: {e}"
+        log.error(last_extract_error, exc_info=True)
         return False
     finally:
         extract_lock.release()
@@ -456,7 +569,12 @@ class AutoUpdateHandler(SimpleHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json; charset=utf-8')
                 self.end_headers()
-                res = json.dumps({"status": "ok", "success": success}).encode('utf-8')
+                res = json.dumps({
+                    "status": "ok" if success else "error",
+                    "success": success,
+                    "sync_info": last_sync_info,
+                    "error": "" if success else (last_extract_error or "Không đọc được file Excel từ OneDrive hoặc file đang bị khóa.")
+                }, ensure_ascii=False).encode('utf-8')
                 self.wfile.write(res)
                 return
         except Exception as e:
@@ -508,7 +626,7 @@ if __name__ == '__main__':
             log.info("[INFO] Khung đồng bộ: Không có thay đổi mới hoặc file bị khóa / không tìm thấy OneDrive.")
         
         log.info("Đang trích xuất dữ liệu sang Dashboard...")
-        success = extract_excel_data(force=True)
+        success = extract_excel_data(force=True, skip_sync=synced)
         if success:
             log.info("[OK] Đã cập nhật xong dữ liệu Dashboard!")
         sys.exit(0 if (synced or success) else 0)
@@ -518,8 +636,17 @@ if __name__ == '__main__':
     log.info(f"File Excel: {EXCEL_PATH}")
     log.info(f"File Excel tồn tại: {os.path.exists(EXCEL_PATH)}")
 
-    # Kiểm tra nếu chưa có dashboard_data.js thì mới trích xuất lần đầu
-    if not os.path.exists(JS_DATA_PATH):
+    # Kiểm tra nếu chưa có dashboard_data.js hoặc file Excel nguồn mới hơn thì trích xuất ngay
+    need_initial_extract = not os.path.exists(JS_DATA_PATH)
+    if not need_initial_extract:
+        js_mtime = os.path.getmtime(JS_DATA_PATH)
+        src_path = find_source_excel()
+        src_mtime = os.path.getmtime(src_path) if (src_path and os.path.exists(src_path)) else 0
+        local_mtime = os.path.getmtime(EXCEL_PATH) if os.path.exists(EXCEL_PATH) else 0
+        if max(src_mtime, local_mtime) > js_mtime:
+            need_initial_extract = True
+
+    if need_initial_extract:
         def bg_extract():
             try:
                 extract_excel_data(force=True)

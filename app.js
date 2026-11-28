@@ -13,7 +13,8 @@ let currentFilters = {
   search: '',
   thang: new Set(),
   tieu_muc: new Set(),
-  chi_tiet_hd: new Set()
+  chi_tiet_hd: new Set(),
+  auditStatus: 'all'
 };
 
 let tableState = {
@@ -412,14 +413,61 @@ function applyTheme(theme) {
   }
 }
 
+function showToast(message, type = 'success', duration = 4500) {
+  const container = document.getElementById('toast-container');
+  if (!container) return;
+
+  const toast = document.createElement('div');
+  toast.className = `toast-item toast-${type}`;
+
+  const iconClass = type === 'error'
+    ? 'fas fa-circle-exclamation'
+    : (type === 'warning' ? 'fas fa-triangle-exclamation' : 'fas fa-circle-check');
+
+  toast.innerHTML = `
+    <i class="${iconClass} toast-icon"></i>
+    <div style="flex:1;">${message}</div>
+    <button type="button" class="toast-close" title="Đóng"><i class="fas fa-times"></i></button>
+  `;
+
+  const closeBtn = toast.querySelector('.toast-close');
+  if (closeBtn) {
+    closeBtn.addEventListener('click', () => toast.remove());
+  }
+
+  container.appendChild(toast);
+  if (duration > 0) {
+    setTimeout(() => {
+      if (toast.parentNode) toast.remove();
+    }, duration);
+  }
+}
+
 function updateSyncBadge() {
   const badge = document.getElementById('sync-badge');
-  if (!badge) return;
-  if (window.SYNC_INFO && window.SYNC_INFO.last_updated) {
-    badge.innerHTML = `<i class="fas fa-check-circle" style="color:#10b981; margin-right:4px;"></i> Đã đồng bộ lúc: ${window.SYNC_INFO.last_updated}`;
-  } else {
-    badge.innerHTML = `<i class="fas fa-check-circle" style="color:#10b981; margin-right:4px;"></i> Dữ liệu sẵn sàng`;
+  const sheetEl = document.getElementById('header-sheet-name');
+  if (sheetEl && window.SYNC_INFO && window.SYNC_INFO.sheet_name) {
+    sheetEl.textContent = `Sheet ${window.SYNC_INFO.sheet_name}`;
   }
+  if (badge) {
+    if (window.SYNC_INFO && window.SYNC_INFO.last_updated) {
+      badge.innerHTML = `<i class="fas fa-check-circle" style="color:#10b981; margin-right:4px;"></i> Đã đồng bộ lúc: ${window.SYNC_INFO.last_updated}`;
+    } else {
+      badge.innerHTML = `<i class="fas fa-check-circle" style="color:#10b981; margin-right:4px;"></i> Dữ liệu sẵn sàng`;
+    }
+  }
+
+  // Hiển thị thông báo thành công nếu vừa bấm Làm Mới Dữ Liệu
+  try {
+    const rawToast = sessionStorage.getItem('dashboard_refresh_toast');
+    if (rawToast) {
+      sessionStorage.removeItem('dashboard_refresh_toast');
+      const info = JSON.parse(rawToast);
+      const total = (info.total_rows || allData.length || 0).toLocaleString('vi-VN');
+      const sheetName = info.sheet_name || (window.SYNC_INFO && window.SYNC_INFO.sheet_name) || 'DATA CHI';
+      showToast(`Đã đồng bộ thành công <strong>${total} mục</strong> chi phí mới nhất từ Sheet <strong>${sheetName}</strong>!`, 'success', 5000);
+    }
+  } catch (e) {}
 }
 
 // Populate Filter Options dynamically
@@ -620,20 +668,56 @@ function setupEventListeners() {
       search: '',
       thang: new Set(),
       tieu_muc: new Set(),
-      chi_tiet_hd: new Set()
+      chi_tiet_hd: new Set(),
+      auditStatus: 'all'
     };
+    document.querySelectorAll('.audit-chip').forEach(c => {
+      c.classList.toggle('active', c.getAttribute('data-audit') === 'all');
+    });
     applyFilters();
+  });
+
+  document.querySelectorAll('.audit-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      const targetAudit = chip.getAttribute('data-audit') || 'all';
+      currentFilters.auditStatus = targetAudit;
+      document.querySelectorAll('.audit-chip').forEach(c => {
+        c.classList.toggle('active', c.getAttribute('data-audit') === targetAudit);
+      });
+      applyFilters();
+    });
   });
 
   const btnRefresh = document.getElementById('btn-refresh');
   if (btnRefresh) {
     btnRefresh.addEventListener('click', async () => {
-      const icon = document.getElementById('icon-refresh');
-      if (icon) icon.classList.add('fa-spin');
+      const originalHtml = btnRefresh.innerHTML;
+      btnRefresh.disabled = true;
+      btnRefresh.innerHTML = '<i class="fas fa-sync-alt fa-spin" id="icon-refresh"></i> Đang đồng bộ Excel...';
       try {
-        await fetch('/api/refresh?t=' + Date.now(), { cache: 'no-store' });
-      } catch (e) {}
-      window.location.href = window.location.pathname + '?t=' + Date.now();
+        const resp = await fetch('/api/refresh?t=' + Date.now(), { cache: 'no-store' });
+        const resData = await resp.json();
+        if (resData && resData.success) {
+          try {
+            sessionStorage.setItem('dashboard_refresh_toast', JSON.stringify(resData.sync_info || {}));
+          } catch (e) {}
+          window.location.href = window.location.pathname + '?t=' + Date.now();
+          return;
+        }
+        const errMsg = (resData && resData.error)
+          ? resData.error
+          : 'Không thể đọc dữ liệu từ file Excel. Vui lòng kiểm tra lại file nguồn OneDrive!';
+        showToast(errMsg, 'error', 7000);
+        const badge = document.getElementById('sync-badge');
+        if (badge) {
+          badge.innerHTML = `<i class="fas fa-exclamation-triangle" style="color:#ef4444; margin-right:4px;"></i> Đồng bộ thất bại`;
+        }
+      } catch (e) {
+        showToast('Không kết nối được tới server đồng bộ tại localhost:8080!', 'error', 6000);
+      } finally {
+        btnRefresh.disabled = false;
+        btnRefresh.innerHTML = originalHtml;
+      }
     });
   }
 
@@ -769,11 +853,21 @@ function setupEventListeners() {
   });
 }
 
+function isMissingNgayTT(item) {
+  const val = String(item.ngay_tt || '').trim();
+  return !val || val === '-' || val.toLowerCase() === 'none';
+}
+
+function isMissingKho(item) {
+  const val = String(item.kho || '').trim();
+  return !val || val === 'Khác';
+}
+
 // Apply Filters
 function applyFilters() {
   updateDependentDropdowns();
 
-  filteredData = allData.filter(item => {
+  const baseFiltered = allData.filter(item => {
     if (currentFilters.year.size > 0 && !currentFilters.year.has(String(item.nam))) return false;
     if (currentFilters.category.size > 0 && !currentFilters.category.has(item.loai_cp)) return false;
     if (currentFilters.warehouse.size > 0 && !currentFilters.warehouse.has(item.kho)) return false;
@@ -798,6 +892,37 @@ function applyFilters() {
     }
     return true;
   });
+
+  // Cập nhật số lượng thống kê nhanh cho các chip lọc hồ sơ (Phương án 2)
+  const countAllEl = document.getElementById('audit-count-all');
+  const countMissingTtEl = document.getElementById('audit-count-missing-tt');
+  const countHasTtEl = document.getElementById('audit-count-has-tt');
+  const countMissingKhoEl = document.getElementById('audit-count-missing-kho');
+
+  let missingTtCount = 0;
+  let hasTtCount = 0;
+  let missingKhoCount = 0;
+  for (let i = 0; i < baseFiltered.length; i++) {
+    const it = baseFiltered[i];
+    if (isMissingNgayTT(it)) missingTtCount++;
+    else hasTtCount++;
+    if (isMissingKho(it)) missingKhoCount++;
+  }
+
+  if (countAllEl) countAllEl.textContent = baseFiltered.length.toLocaleString('vi-VN');
+  if (countMissingTtEl) countMissingTtEl.textContent = missingTtCount.toLocaleString('vi-VN');
+  if (countHasTtEl) countHasTtEl.textContent = hasTtCount.toLocaleString('vi-VN');
+  if (countMissingKhoEl) countMissingKhoEl.textContent = missingKhoCount.toLocaleString('vi-VN');
+
+  if (currentFilters.auditStatus === 'missing_tt') {
+    filteredData = baseFiltered.filter(isMissingNgayTT);
+  } else if (currentFilters.auditStatus === 'has_tt') {
+    filteredData = baseFiltered.filter(item => !isMissingNgayTT(item));
+  } else if (currentFilters.auditStatus === 'missing_kho') {
+    filteredData = baseFiltered.filter(isMissingKho);
+  } else {
+    filteredData = baseFiltered;
+  }
 
   tableState.page = 1;
 
@@ -929,6 +1054,9 @@ function openFilterChartModal() {
     if (currentFilters.thang.size > 0) filterParts.push(`Tháng: ${Array.from(currentFilters.thang).join(', ')}`);
     if (currentFilters.tieu_muc.size > 0) filterParts.push(`Tiểu mục: ${Array.from(currentFilters.tieu_muc).join(', ')}`);
     if (currentFilters.chi_tiet_hd.size > 0) filterParts.push(`Chi tiết: ${Array.from(currentFilters.chi_tiet_hd).join(', ')}`);
+    if (currentFilters.auditStatus === 'missing_tt') filterParts.push('Hồ sơ: Chưa có ngày TT');
+    else if (currentFilters.auditStatus === 'has_tt') filterParts.push('Hồ sơ: Đã có ngày TT');
+    else if (currentFilters.auditStatus === 'missing_kho') filterParts.push('Hồ sơ: Thiếu thông tin Kho (Khác)');
     if (currentFilters.search) filterParts.push(`Từ khóa: "${currentFilters.search}"`);
 
     descEl.textContent = filterParts.length > 0 
